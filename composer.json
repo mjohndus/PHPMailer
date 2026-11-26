@@ -1,5 +1,5 @@
 {
-    "name": "phpmailer/phpmailer",
+    "name": "mjohndus/phpmailer",
     "description": "PHPMailer is a full-featured email creation and transfer class for PHP",
     "license": "LGPL-2.1-only",
     "type": "library",

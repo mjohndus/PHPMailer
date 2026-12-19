@@ -741,7 +741,7 @@ EOT;
     {
         $this->buildBody();
         $this->Mail->Body = '';
-        $this->Mail->Subject = $this->Mail->Subject . ': Empty Body';
+        $this->Mail->Subject .= ': Empty Body';
         $this->Mail->isMail();
         $this->Mail->AllowEmpty = true;
         self::assertTrue($this->Mail->send(), $this->Mail->ErrorInfo);
@@ -1098,6 +1098,26 @@ EOT;
         $this->Mail->createHeader();
     }
 
+    public function testSmtpAuthenticationErrorIncludesServerResponse()
+    {
+        $mail = new PHPMailer();
+        $smtp = $this->getMockBuilder(SMTP::class)->getMock();
+        $smtp->method('getError')
+             ->willReturn([
+                 'error' => '535 5.7.139',
+                 'detail' => 'SmtpClientAuthentication is disabled for the Tenant.',
+             ]);
+        $mail->setSMTPInstance($smtp);
+
+        $method = new \ReflectionMethod($mail, 'getSmtpErrorMessage');
+        (\PHP_VERSION_ID < 80100) && $method->setAccessible(true);
+
+        self::assertSame(
+            'SMTP Error: Could not authenticate. 535 5.7.139 SmtpClientAuthentication is disabled for the Tenant.',
+            $method->invoke($mail, 'authenticate')
+        );
+    }
+
     public function testBadSMTP()
     {
         $this->Mail->smtpConnect();
@@ -1212,6 +1232,40 @@ EOT;
             'Bad "cc" recipients'
         );
         self::assertEmpty($this->Mail->getBccAddresses(), 'Bad "bcc" recipients');
+    }
+
+    public function testConvertEncodingUtf8WithDefaultCharSet()
+    {
+        if (!PHPMailer::idnSupported()) {
+            self::markTestSkipped('Both intl and mbstring extensions are required.');
+        }
+
+        $this->Mail->clearAllRecipients();
+        $this->Mail->clearReplyTos();
+
+        self::assertSame(PHPMailer::CHARSET_ISO88591, $this->Mail->CharSet);
+        $this->Mail->addAddress('test@marquí.example');
+        $this->Mail->addCC('test+cc@corp' . chr(0xC2) . chr(0xAD) . '.example');
+        $this->Mail->addReplyTo('test+replyto@françois.ch');
+
+        $this->buildBody();
+        self::assertTrue($this->Mail->send(), $this->Mail->ErrorInfo);
+
+        self::assertSame(
+            [['test@xn--marqu-3sa.example', '']],
+            $this->Mail->getToAddresses(),
+            'Bad "to" recipients'
+        );
+        self::assertSame(
+            [['test+cc@corp.example', '']],
+            $this->Mail->getCcAddresses(),
+            'Bad "cc" recipients'
+        );
+        self::assertSame(
+            [['test+replyto@xn--franois-xxa.ch', '']],
+            $this->Mail->getReplyToAddresses(),
+            'Bad "reply-to" addresses'
+        );
     }
 
     /**

@@ -36,7 +36,7 @@ class SMTP
      * @var string
      * @deprecated This constant will be removed in PHPMailer 8.0. Use `PHPMailer::VERSION` instead.
      */
-    const VERSION = '7.2.0';
+    const VERSION = '7.5.0';
 
     /**
      * SMTP line break constant.
@@ -425,10 +425,14 @@ class SMTP
 
         $errno = 0;
         $errstr = '';
+        //Warnings raised while connecting, e.g. TLS certificate verification failures,
+        //which often explain a failure better than $errstr does
+        $warnings = [];
         if ($streamok) {
             $socket_context = stream_context_create($options);
-            set_error_handler(function () {
-                call_user_func_array([$this, 'errorHandler'], func_get_args());
+            set_error_handler(function ($errno, $errmsg, $errfile = '', $errline = 0) use (&$warnings) {
+                $warnings[] = $errmsg;
+                $this->errorHandler($errno, $errmsg, $errfile, $errline);
             });
             $connection = stream_socket_client(
                 $host . ':' . $port,
@@ -444,8 +448,9 @@ class SMTP
                 'Connection: stream_socket_client not available, falling back to fsockopen',
                 self::DEBUG_CONNECTION
             );
-            set_error_handler(function () {
-                call_user_func_array([$this, 'errorHandler'], func_get_args());
+            set_error_handler(function ($errno, $errmsg, $errfile = '', $errline = 0) use (&$warnings) {
+                $warnings[] = $errmsg;
+                $this->errorHandler($errno, $errmsg, $errfile, $errline);
             });
             $connection = fsockopen(
                 $host,
@@ -459,9 +464,17 @@ class SMTP
 
         //Verify we connected properly
         if (!is_resource($connection)) {
+            $detail = trim(
+                (string) preg_replace(
+                    '/\s+/',
+                    ' ',
+                    implode(' ', array_unique(array_filter(array_merge($warnings, [$errstr]))))
+                ),
+                PHPMailer::TRIM_CHARACTERS
+            );
             $this->setError(
                 'Failed to connect to server',
-                '',
+                $detail,
                 (string) $errno,
                 $errstr
             );
@@ -496,6 +509,17 @@ class SMTP
     public function startTLS()
     {
         if (!$this->sendCommand('STARTTLS', 'STARTTLS', 220)) {
+            return false;
+        }
+
+        //Anything that followed the reply to STARTTLS was sent before encryption started,
+        //so it must not be read later as if it came from the encrypted session
+        $info = stream_get_meta_data($this->smtp_conn);
+        if ($info['unread_bytes'] > 0) {
+            $this->setError('STARTTLS command failed', 'Unexpected data received before TLS negotiation');
+            $this->edebug('SMTP ERROR: ' . $this->error['error'] . ': ' . $this->error['detail'], self::DEBUG_CLIENT);
+            $this->close();
+
             return false;
         }
 
@@ -970,7 +994,8 @@ class SMTP
                     $name = $type;
                     $fields = $fields[0];
                 } else {
-                    $name = array_shift($fields);
+                    //Extension keywords are not case-sensitive (RFC 5321 section 2.4)
+                    $name = strtoupper(array_shift($fields));
                     switch ($name) {
                         case 'SIZE':
                             $fields = ($fields ? $fields[0] : 0);
@@ -979,6 +1004,8 @@ class SMTP
                             if (!is_array($fields)) {
                                 $fields = [];
                             }
+                            //SASL mechanism names are not case-sensitive either (RFC 4954 section 3)
+                            $fields = array_map('strtoupper', $fields);
                             break;
                         default:
                             $fields = true;
@@ -1005,18 +1032,38 @@ class SMTP
      * XVERP is documented at https://www.postfix.org/VERP_README.html
      * and SMTPUTF8 is specified in RFC 6531.
      *
-     * @param string $from Source address of this message
+     * The DSN parameters RET and ENVID (RFC 3461 section 4.3 and 4.4) are only
+     * added if the server supports DSN. An invalid RET or ENVID value is ignored.
+     *
+     * @param string $from  Source address of this message
+     * @param string $ret   DSN RET parameter: FULL or HDRS
+     * @param string $envid DSN ENVID parameter: printable US-ASCII, at most 100 characters once encoded
      *
      * @return bool
      */
-    public function mail($from)
+    public function mail($from, $ret = '', $envid = '')
     {
         $useVerp = ($this->do_verp ? ' XVERP' : '');
         $useSmtputf8 = ($this->do_smtputf8 ? ' SMTPUTF8' : '');
+        $useDsn = '';
+        if ($this->getServerExt('DSN')) {
+            $ret = strtoupper((string) $ret);
+            if ('FULL' === $ret || 'HDRS' === $ret) {
+                $useDsn .= ' RET=' . $ret;
+            }
+            //RFC 3461 only allows printable US-ASCII in an ENVID before it is encoded
+            if ('' !== (string) $envid && !preg_match('/[^\x20-\x7E]/', $envid)) {
+                //RFC 3461 xtext also excludes '='
+                $envid = str_replace('=', '+3D', static::xtext($envid));
+                if (strlen($envid) <= 100) {
+                    $useDsn .= ' ENVID=' . $envid;
+                }
+            }
+        }
 
         return $this->sendCommand(
             'MAIL FROM',
-            'MAIL FROM:<' . $from . '>' . $useSmtputf8 . $useVerp,
+            'MAIL FROM:<' . $from . '>' . $useSmtputf8 . $useVerp . $useDsn,
             250
         );
     }
@@ -1056,14 +1103,16 @@ class SMTP
      * @param string $address The address the message is being sent to
      * @param string $dsn     Comma separated list of DSN notifications. NEVER, SUCCESS, FAILURE
      *                        or DELAY. If you specify NEVER all other notifications are ignored.
+     *                        The NOTIFY parameter (RFC 3461 section 4.1) is only added if the server
+     *                        supports DSN and at least one of these values is given.
      *
      * @return bool
      */
     public function recipient($address, $dsn = '')
     {
-        if (empty($dsn)) {
-            $rcpt = 'RCPT TO:<' . $address . '>';
-        } else {
+        $rcpt = 'RCPT TO:<' . $address . '>';
+        //RFC 3461 only allows NOTIFY if the server supports DSN
+        if (!empty($dsn) && $this->getServerExt('DSN')) {
             $dsn = strtoupper($dsn);
             $notify = [];
 
@@ -1077,7 +1126,9 @@ class SMTP
                 }
             }
 
-            $rcpt = 'RCPT TO:<' . $address . '> NOTIFY=' . implode(',', $notify);
+            if (!empty($notify)) {
+                $rcpt .= ' NOTIFY=' . implode(',', $notify);
+            }
         }
 
         return $this->sendCommand(
@@ -1183,12 +1234,12 @@ class SMTP
         $this->last_reply = $this->get_lines();
         //Fetch SMTP code and possible error code explanation
         $matches = [];
-        if (preg_match('/^([\d]{3})[ -](?:([\d]\\.[\d]\\.[\d]{1,2}) )?/', $this->last_reply, $matches)) {
+        if (preg_match('/^([\d]{3})[ -](?:([\d]\\.[\d]{1,3}\\.[\d]{1,3}) )?/', $this->last_reply, $matches)) {
             $code = (int) $matches[1];
             $code_ex = (count($matches) > 2 ? $matches[2] : null);
-            //Cut off error code from each response line
+            //Cut off error code from the start of each response line
             $detail = preg_replace(
-                "/{$code}[ -]" .
+                "/^{$code}[ -]" .
                 ($code_ex ? str_replace('.', '\\.', $code_ex) . ' ' : '') . '/m',
                 '',
                 $this->last_reply
@@ -1217,8 +1268,8 @@ class SMTP
             return false;
         }
 
-        //Don't clear the error store when using keepalive
-        if ($command !== 'RSET') {
+        //Don't clear the error store when using keepalive, or when closing the connection after a failure
+        if ($command !== 'RSET' && $command !== 'QUIT') {
             $this->setError('');
         }
 
@@ -1298,9 +1349,16 @@ class SMTP
         //it can leak credentials, so hide credentials in all but lowest level
         if (
             self::DEBUG_LOWLEVEL > $this->do_debug &&
-            in_array($command, ['User & Password', 'Username', 'Password'], true)
+            in_array($command, ['User & Password', 'Username', 'Password', 'OAuth TOKEN'], true)
         ) {
             $this->edebug('CLIENT -> SERVER: [credentials hidden]', self::DEBUG_CLIENT);
+        } elseif (
+            self::DEBUG_LOWLEVEL > $this->do_debug &&
+            'AUTH' === $command &&
+            strpos($data, 'AUTH XOAUTH2 ') === 0
+        ) {
+            //The token follows the command on the same line
+            $this->edebug('CLIENT -> SERVER: AUTH XOAUTH2 [credentials hidden]', self::DEBUG_CLIENT);
         } else {
             $this->edebug('CLIENT -> SERVER: ' . $data, self::DEBUG_CLIENT);
         }

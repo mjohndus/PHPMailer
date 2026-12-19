@@ -70,6 +70,13 @@ final class DKIMTest extends SendTestCase
         );
         self::assertSame($postbody, $this->Mail->DKIM_BodyC($prebody), 'DKIM body canonicalization incorrect');
 
+        //A body of "0" is not an empty body, even though PHP's empty() says it is
+        self::assertSame(
+            "0\r\n",
+            $this->Mail->DKIM_BodyC('0'),
+            'DKIM body canonicalization incorrect (body "0")'
+        );
+
         //Ensure that non-break trailing whitespace in the body is preserved
         $prebody = " C \r\nD \t E \r\n\r\n\r\n";
         $postbody = " C \r\nD \t E \r\n";
@@ -196,6 +203,36 @@ final class DKIMTest extends SendTestCase
     }
 
     /**
+     * Repeated header fields must be signed from the bottom up.
+     *
+     * @see https://www.rfc-editor.org/rfc/rfc6376#section-5.4.2
+     *
+     * @requires extension openssl
+     *
+     * @covers \PHPMailer\PHPMailer\PHPMailer::DKIM_Add
+     */
+    public function testDKIMRepeatedExtraHeaders()
+    {
+        $pk = $this->makeKey();
+        $this->exportKeyToFile($pk, self::PRIVATE_KEY_FILE);
+        $this->Mail->DKIM_private = self::PRIVATE_KEY_FILE;
+
+        $this->Mail->addCustomHeader('X-Tag', 'first');
+        $this->Mail->addCustomHeader('X-Tag', 'second');
+        $this->Mail->DKIM_extraHeaders = ['X-Tag'];
+
+        $result = $this->Mail->DKIM_Add("From:from@example.com\r\nX-Tag:first\r\nX-Tag:second\r\n", 'example', '');
+
+        self::assertStringContainsString('h=From:X-Tag:X-Tag:Subject', $result);
+        //The copied fields in the z tag are in the order they were signed
+        self::assertLessThan(
+            strpos($result, 'X-Tag:first'),
+            strpos($result, 'X-Tag:second'),
+            'Repeated header fields not signed from the bottom up'
+        );
+    }
+
+    /**
      * DKIM Signing tests.
      *
      * @requires extension openssl
@@ -249,6 +286,7 @@ final class DKIMTest extends SendTestCase
      * the public half of the key instead of looking it up in DNS.
      *
      * @dataProvider dataDKIMSignatureSurvivesSMTP
+     * @group smtp-maildir
      *
      * @requires extension openssl
      *

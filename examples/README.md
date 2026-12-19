@@ -62,7 +62,7 @@ A simple example using sendmail. Sendmail is a program (usually found on Linux/B
 
 ## [gmail.phps](gmail.phps)
 
-Submitting email via Google's Gmail service is a popular use of PHPMailer. It's much the same as normal SMTP sending, just with some specific settings, namely using TLS encryption, authentication is enabled, and it connects to the SMTP submission port 587 on the smtp.gmail.com host. This example does all that.
+Submitting email via Google's Gmail service is a popular use of PHPMailer. It's much the same as normal SMTP sending, just with some specific settings, namely using implicit TLS (SMTPS), authentication is enabled, and it connects to port 465 on the smtp.gmail.com host (Gmail also accepts STARTTLS on the submission port 587). This example does all that.
 
 ## [gmail_xoauth.phps](gmail_xoauth.phps)
 
@@ -75,6 +75,10 @@ Back in the stone age, before effective SMTP authentication mechanisms were avai
 ## [mailing_list.phps](mailing_list.phps)
 
 This is a somewhat naïve, but reasonably efficient example of sending similar emails to a list of different addresses. It sets up a PHPMailer instance using SMTP, then connects to a MySQL database to retrieve a list of recipients. The code loops over this list, sending email to each person using their info and marks them as sent in the database. It makes use of SMTP keepalive which saves reconnecting and re-authenticating between each message.
+
+## [calendar_invite.phps](calendar_invite.phps)
+
+Sending a meeting invitation with RSVP buttons, using [spatie/icalendar-generator](https://packagist.org/packages/spatie/icalendar-generator) to generate the calendar data.
 
 ## [ssl_options.phps](ssl_options.phps)
 
@@ -89,6 +93,10 @@ An example of how to sign messages using [S/MIME](https://en.wikipedia.org/wiki/
 ## [smtp_check.phps](smtp_check.phps)
 
 This is an example showing how to use the SMTP class by itself (without PHPMailer) to check an SMTP connection.
+
+## [parse_addresses.phps](parse_addresses.phps)
+
+A replacement for the deprecated `parseAddresses()` method, using [zbateson/mail-mime-parser](https://github.com/zbateson/mail-mime-parser).
 
 ## [smtp_low_memory.phps](smtp_low_memory.phps)
 

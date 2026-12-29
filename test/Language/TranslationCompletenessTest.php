@@ -74,20 +74,20 @@ final class TranslationCompletenessTest extends TestCase
                         )
                     ) {
                         // Overwrite language-specific strings so we'll never have missing translation keys.
-                        $PHPMAILER_LANG[$matches[1]] = (string)$matches[3];
+                        $PHPMAILER_LANG[$matches[1]] = (string) $matches[3];
                     }
                 }
-            }
 
-            include $fileInfo->getPathname(); // Get language strings.
+                include $fileInfo->getPathname(); // Get language strings.
 
-            $missing = array_diff(array_keys($definedStrings), array_keys($PHPMAILER_LANG));
-            $extra = array_diff(array_keys($PHPMAILER_LANG), array_keys($definedStrings));
-            if (!empty($missing)) {
-                $err .= "\nMissing translations in $lang: " . implode(', ', $missing);
-            }
-            if (!empty($extra)) {
-                $err .= "\nExtra translations in $lang: " . implode(', ', $extra);
+                $missing = array_diff(array_keys($definedStrings), array_keys($PHPMAILER_LANG));
+                $extra = array_diff(array_keys($PHPMAILER_LANG), array_keys($definedStrings));
+                if (!empty($missing)) {
+                    $err .= "\nMissing translations in $lang: " . implode(', ', $missing);
+                }
+                if (!empty($extra)) {
+                    $err .= "\nExtra translations in $lang: " . implode(', ', $extra);
+                }
             }
         }
 
